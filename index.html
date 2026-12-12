@@ -91,6 +91,10 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
   <input type="file" id="fi" accept="image/*" hidden>
  </div>
 
+ <h3>Uscita audio</h3>
+ <p class="note">Il telefono manda la musica in automatico alla cassa Bluetooth quando è collegata; se la scolleghi torna sulle casse del telefono. Con il pulsante qui sotto apri le impostazioni Bluetooth di Android per collegare o scollegare la cassa (se l'app è fissata, sbloccala prima).</p>
+ <div class="row"><a class="btn" id="bt" href="intent:#Intent;action=android.settings.BLUETOOTH_SETTINGS;end" style="text-decoration:none;display:inline-flex;align-items:center">Apri impostazioni Bluetooth</a></div>
+
  <h3>Volume massimo</h3>
  <div class="row"><input type="range" id="vol" min="10" max="100" step="5" style="flex:1"> <b id="volv"></b></div>
 
