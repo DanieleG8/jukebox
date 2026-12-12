@@ -91,6 +91,14 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
   <input type="file" id="fi" accept="image/*" hidden>
  </div>
 
+ <h3>A fine canzone</h3>
+ <div class="row" id="modes">
+  <button class="btn alt" data-m="cont">Continua in ordine</button>
+  <button class="btn alt" data-m="shuf">Casuale</button>
+  <button class="btn alt" data-m="rip1">Ripeti la stessa</button>
+  <button class="btn alt" data-m="stop">Fermati</button>
+ </div>
+
  <h3>Uscita audio</h3>
  <p class="note">Il telefono manda la musica in automatico alla cassa Bluetooth quando è collegata; se la scolleghi torna sulle casse del telefono. Con il pulsante qui sotto apri le impostazioni Bluetooth di Android per collegare o scollegare la cassa (se l'app è fissata, sbloccala prima).</p>
  <div class="row"><a class="btn" id="bt" href="intent:#Intent;action=android.settings.BLUETOOTH_SETTINGS;end" style="text-decoration:none;display:inline-flex;align-items:center">Apri impostazioni Bluetooth</a></div>
@@ -114,6 +122,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let db,songs=[],urls={},cur=null,audio=new Audio(),wake=null;
 let maxVol=0.7;try{maxVol=+(localStorage.getItem('jbx_vol')||0.7)}catch(e){}
 audio.volume=maxVol;
+let mode='cont';try{mode=localStorage.getItem('jbx_mode')||'cont'}catch(e){}
 
 /* ---- storage ---- */
 function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open('jukebox',1);r.onupgradeneeded=()=>r.result.createObjectStore('songs',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -140,11 +149,17 @@ function play(s,restart){
  audio.play().catch(()=>{});icon();
  const el=document.querySelector(`.t[data-id="${CSS.escape(s.id)}"]`);el&&el.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
-function step(d){if(!songs.length)return;const i=cur?songs.findIndex(x=>x.id===cur.id):-1;const n=i<0?(d>0?0:songs.length-1):(i+d+songs.length)%songs.length;play(songs[n],true)}
+let bag=[];
+function shuffleNext(){if(songs.length<2)return songs[0];if(!bag.length){bag=songs.map(x=>x.id).sort(()=>Math.random()-.5);if(cur&&bag[0]===cur.id)bag.push(bag.shift())}const id=bag.shift();return songs.find(x=>x.id===id)||songs[0]}
+const hist=[];
+function step(d){if(!songs.length)return;if(mode==='shuf'){if(d>0){if(cur)hist.push(cur.id);play(shuffleNext(),true)}else{const id=hist.pop();const s=id&&songs.find(x=>x.id===id);play(s||shuffleNext(),true)}return}const i=cur?songs.findIndex(x=>x.id===cur.id):-1;const n=i<0?(d>0?0:songs.length-1):(i+d+songs.length)%songs.length;play(songs[n],true)}
 function stop(){audio.pause();try{audio.currentTime=0}catch(e){}cur=null;icon()}
 audio.onplay=async()=>{icon();try{wake=await navigator.wakeLock.request('screen')}catch(e){}};
 audio.onpause=()=>{icon();try{wake&&wake.release();wake=null}catch(e){}};
-audio.onended=()=>{cur=null;icon()};
+audio.onended=()=>{if(!cur||!songs.length){cur=null;icon();return}
+ if(mode==='rip1'){audio.currentTime=0;audio.play().catch(()=>{});return}
+ if(mode==='stop'){cur=null;icon();return}
+ step(1)};
 $('#grid').onclick=e=>{const t=e.target.closest('.t');if(!t)return;const s=songs.find(x=>x.id===t.dataset.id);s&&play(s)};
 $('#st').onclick=stop;$('#pv').onclick=()=>step(-1);$('#nx').onclick=()=>step(1);
 $('#pp').onclick=()=>{if(cur){audio.paused?audio.play().catch(()=>{}):audio.pause()}else if(songs.length)play(songs[0])};
@@ -267,10 +282,12 @@ const hs=e=>{e.preventDefault();lock.classList.add('hold');ht=setTimeout(openAdm
 const he=()=>{lock.classList.remove('hold');clearTimeout(ht)};
 lock.addEventListener('pointerdown',hs);['pointerup','pointerleave','pointercancel'].forEach(ev=>lock.addEventListener(ev,he));
 lock.oncontextmenu=e=>e.preventDefault();
-function openAdm(){he();$('#adm').classList.add('open');$('#vol').value=Math.round(maxVol*100);$('#volv').textContent=Math.round(maxVol*100)+'%';renderAdm()}
+function openAdm(){he();$('#adm').classList.add('open');$('#vol').value=Math.round(maxVol*100);$('#volv').textContent=Math.round(maxVol*100)+'%';showMode();renderAdm()}
 $('#close').onclick=()=>{$('#adm').classList.remove('open');render()};
 function msg(t,ms=3000){const m=$('#msg');m.textContent=t;m.style.display='block';clearTimeout(msg.t);if(ms)msg.t=setTimeout(()=>m.style.display='none',ms)}
 $('#vol').oninput=e=>{maxVol=e.target.value/100;audio.volume=maxVol;$('#volv').textContent=e.target.value+'%';try{localStorage.setItem('jbx_vol',maxVol)}catch(x){}};
+function showMode(){document.querySelectorAll('#modes .btn').forEach(b=>b.className='btn'+(b.dataset.m===mode?'':' alt'))}
+$('#modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;bag=[];try{localStorage.setItem('jbx_mode',m)}catch(x){}showMode()};
 $('#imp').onclick=()=>$('#fa').click();
 $('#fa').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;$('#imp').disabled=true;try{await importFiles(files)}catch(err){msg('Importazione non riuscita: '+err.message,6000)}$('#imp').disabled=false};
 let imgFor=null;
