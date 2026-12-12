@@ -1,5 +1,5 @@
 # Jukebox bimbi
 
-Jukebox per bambini: copertine grandi, comando vocale, carte NFC.
-Le canzoni arrivano da una cartella Google Drive condivisa (MP3 + immagine con lo stesso nome, .txt opzionale con parole chiave).
-Configurazione in `config.js` o nell'area genitori (tieni premuto il lucchetto 3 s).
+Jukebox per bambini su un vecchio telefono Android: copertine grandi, tasti avanti/indietro, comando vocale, carte NFC.
+
+Le canzoni restano salvate nel browser del telefono. Per caricarle: area genitori (tieni premuto il lucchetto 3 s) → Importa, selezionando MP3 + immagini con lo stesso nome (opzionale .txt con parole chiave) oppure uno .zip, ad esempio la cartella scaricata da Google Drive.
