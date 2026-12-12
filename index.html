@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>Jukebox bimbi</title>
 <meta name="theme-color" content="#1b2a6b">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
 <style>
@@ -301,6 +304,7 @@ $('#list').addEventListener('click',async e=>{
 });
 
 /* ---- start ---- */
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 (async()=>{try{db=await openDB();songs=await all()}catch(e){songs=[];$('#empty').textContent='Memoria del browser non disponibile.'}render()})();
 }
 </script>
