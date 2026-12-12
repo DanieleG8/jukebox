@@ -182,9 +182,9 @@ $('#mic').onclick=()=>{
  if(!SR){heard('Voce non disponibile su questo browser');return}
  if(listening){try{rec.stop()}catch(e){}return}
  rec=new SR();rec.lang='it-IT';rec.maxAlternatives=5;rec.interimResults=false;
- if(!audio.paused)audio.volume=maxVol*0.15;
+ audio.pause();
  rec.onstart=()=>{listening=true;$('#mic').classList.add('rec')};
- rec.onend=()=>{listening=false;$('#mic').classList.remove('rec');audio.volume=maxVol};
+ rec.onend=()=>{listening=false;$('#mic').classList.remove('rec')};
  rec.onerror=e=>{if(e.error==='not-allowed')heard('Serve il permesso del microfono');else if(e.error==='network')heard('Per la voce serve internet')};
  rec.onresult=e=>{const r=e.results[0];const alts=[];for(let i=0;i<r.length;i++)alts.push(r[i].transcript);handle(alts)};
  try{rec.start()}catch(e){heard('Microfono occupato')}
