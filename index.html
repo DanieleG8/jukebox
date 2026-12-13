@@ -94,7 +94,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
  <div class="row" style="justify-content:space-between"><h2>Area genitori</h2><button class="btn" id="close">Chiudi</button></div>
 
  <h3>Importa canzoni</h3>
- <p class="note"><b>Con lo zip</b> (es. la cartella Jukebox scaricata da Google Drive) ogni sottocartella diventa una <b>raccolta</b>: <code>Rock/</code>, <code>Maestro Luca/</code>… Dentro: gli MP3, e se vuoi un'immagine con lo stesso nome della canzone (<code>Fattoria.jpg</code>), un <code>.txt</code> con le parole chiave per la voce, e un'immagine <code>copertina.jpg</code> per la copertina della raccolta. Un numero davanti (<code>01 </code>) decide l'ordine e non viene mostrato.<br><b>Con file sciolti</b> scegli qui sotto in quale raccolta metterli. Le canzoni già presenti non vengono duplicate.</p>
+ <p class="note"><b>Con lo zip</b> (es. la cartella Jukebox scaricata da Google Drive) ogni sottocartella diventa una <b>raccolta</b>: <code>Rock/</code>, <code>Maestro Luca/</code>… Dentro: gli MP3, e se vuoi un'immagine con lo stesso nome della canzone (<code>Fattoria.jpg</code>), un <code>.txt</code> con le parole chiave per la voce, e un'immagine <code>copertina.jpg</code> per la copertina della raccolta. Un numero davanti (<code>01 </code>) decide l'ordine e non viene mostrato.<br><b>Dal telefono</b> (Drive non permette di scegliere una cartella intera): crea la raccolta più sotto in "Raccolte" e premi <b>+ Aggiungi canzoni</b>, poi in Drive apri la cartella corrispondente e seleziona tutti i file (tieni premuto sul primo, poi "Seleziona tutto"). Le canzoni già presenti non vengono duplicate.</p>
  <label class="note" style="display:block">Raccolta per i file sciolti
   <select id="impCol"></select></label>
  <div class="row">
@@ -119,7 +119,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
  <div class="row"><input type="range" id="vol" min="10" max="100" step="5" style="flex:1"> <b id="volv"></b></div>
 
  <h3>Raccolte</h3>
- <p class="note">Tocca il quadrato per cambiare copertina. Rinominare una raccolta sposta anche le sue canzoni. "Carta NFC" fa partire tutta la raccolta.</p>
+ <p class="note">Crea una raccolta e scegli subito i suoi file; con "+ Aggiungi canzoni" ne aggiungi altri in seguito. Tocca il quadrato per cambiare copertina. Rinominare una raccolta sposta anche le sue canzoni. "Carta NFC" fa partire tutta la raccolta.</p>
  <div class="row"><input type="text" id="newCol" placeholder="Nome nuova raccolta" style="flex:1;width:auto"><button class="btn" id="addCol">Crea</button></div>
  <div id="cols"></div>
 
@@ -363,14 +363,15 @@ function msg(t,ms=3000){const m=$('#msg');m.textContent=t;m.style.display='block
 $('#vol').oninput=e=>{maxVol=e.target.value/100;audio.volume=maxVol;$('#volv').textContent=e.target.value+'%';LSs('vol',maxVol)};
 function showMode(){document.querySelectorAll('#modes .btn').forEach(b=>b.className='btn'+(b.dataset.m===mode?'':' alt'))}
 $('#modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;bag=[];LSs('mode',m);showMode()};
-$('#imp').onclick=()=>$('#fa').click();
-$('#fa').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;$('#imp').disabled=true;try{await importFiles(files,$('#impCol').value)}catch(err){msg('Importazione non riuscita: '+err.message,6000)}$('#imp').disabled=false};
+let impTarget=null;
+$('#imp').onclick=()=>{impTarget=null;$('#fa').click()};
+$('#fa').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;$('#imp').disabled=true;const tgt=impTarget??$('#impCol').value;impTarget=null;try{await importFiles(files,tgt)}catch(err){msg('Importazione non riuscita: '+err.message,6000)}$('#imp').disabled=false};
 let imgFor=null;
 $('#fi').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!imgFor)return;const b=await shrink(f);
  if(imgFor.startsWith('c:')){const c=imgFor.slice(2);await ensureCol(c);cols[c].img=b;dropUrl(imgFor);await putIn('cols',cols[c])}
  else{const s=songs.find(x=>x.id===imgFor);if(s){s.img=b;dropUrl(s.id);await put(s)}}
  imgFor=null;renderAdm()};
-$('#addCol').onclick=async()=>{const n=$('#newCol').value.trim();if(!n)return;if(colNames().some(c=>norm(c)===norm(n))){msg('Esiste già');return}await ensureCol(n);$('#newCol').value='';renderAdm();msg('Raccolta "'+n+'" creata')};
+$('#addCol').onclick=async()=>{const n=$('#newCol').value.trim();if(!n)return;if(colNames().some(c=>norm(c)===norm(n))){msg('Esiste già');return}await ensureCol(n);$('#newCol').value='';renderAdm();msg('Raccolta "'+n+'" creata: ora scegli le sue canzoni');impTarget=n;$('#fa').click()};
 $('#wipe').onclick=async e=>{const b=e.target;if(!b.dataset.c){b.dataset.c=1;b.textContent='Tocca ancora per confermare';setTimeout(()=>{delete b.dataset.c;b.textContent='Elimina tutte le canzoni'},3000);return}
  stop();for(const s of songs){await del(s.id);dropUrl(s.id)}for(const c of Object.keys(cols)){await delIn('cols',c);dropUrl('c:'+c)}songs=[];cols={};view=null;renderAdm();render();msg('Tutto eliminato')};
 const colOpts=sel=>colNames().filter(c=>c).map(c=>`<option value="${esc(c)}"${c===sel?' selected':''}>${esc(c)}</option>`).join('')+`<option value=""${sel===''?' selected':''}>${OTHER}</option>`;
@@ -380,7 +381,7 @@ function renderAdm(){
  $('#cols').innerHTML=names.map((c,i)=>{const m=cols[c]||{color:'#868e96'},im=colImg(c);return `<div class="it" data-c="${esc(c)}">
   <button class="th" style="--c:${m.color}" data-a="cimg">${im?`<img src="${im}" alt="">`:esc(c.charAt(0).toUpperCase())}</button>
   <div class="f"><input type="text" data-k="cname" value="${esc(c)}"><small class="note" style="margin:0">${inCol(c).length} canzoni</small>
-   <div class="a"><button class="btn alt" data-a="cup"${i?'':' disabled'}>Su</button><button class="btn alt" data-a="cdown"${i<names.length-1?'':' disabled'}>Giù</button><button class="btn alt" data-a="ccolor">Colore</button><button class="btn alt" data-a="cnfc">Carta NFC</button><button class="btn red" data-a="cdel">Elimina raccolta</button></div>
+   <div class="a"><button class="btn" data-a="cadd">+ Aggiungi canzoni</button><button class="btn alt" data-a="cup"${i?'':' disabled'}>Su</button><button class="btn alt" data-a="cdown"${i<names.length-1?'':' disabled'}>Giù</button><button class="btn alt" data-a="ccolor">Colore</button><button class="btn alt" data-a="cnfc">Carta NFC</button><button class="btn red" data-a="cdel">Elimina raccolta</button></div>
   </div></div>`}).join('')||'<p class="note">Nessuna raccolta: importa uno zip con sottocartelle o creane una.</p>';
  $('#list').innerHTML=colNames().map(c=>{const list=inCol(c);if(!list.length)return '';return `<h4>${esc(label(c))}</h4>`+list.map(s=>{const i=songs.indexOf(s);return `<div class="it" data-id="${s.id}">
   <button class="th" style="--c:${s.color}" data-a="img">${s.img?`<img src="${blobUrl(s.id,s.img)}" alt="">`:esc(s.title.charAt(0).toUpperCase())}</button>
@@ -414,6 +415,7 @@ $('#adm').addEventListener('click',async e=>{
   const c=b.closest('[data-c]').dataset.c;const names=colNames().filter(x=>x);const i=names.indexOf(c);
   switch(a){
    case 'cimg':imgFor='c:'+c;$('#fi').click();break;
+   case 'cadd':impTarget=c;$('#fa').click();break;
    case 'ccolor':await ensureCol(c);cols[c].color=COLORS[(COLORS.indexOf(cols[c].color)+1)%COLORS.length];await putIn('cols',cols[c]);renderAdm();break;
    case 'cnfc':writeCard('jbx:col:'+c,c);break;
    case 'cup':case 'cdown':{const j=a==='cup'?i-1:i+1;[names[i],names[j]]=[names[j],names[i]];for(let n=0;n<names.length;n++){await ensureCol(names[n]);cols[names[n]].ord=n;await putIn('cols',cols[names[n]])}renderAdm();break}
