@@ -93,7 +93,14 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
  <div id="msg"></div>
  <div class="row" style="justify-content:space-between"><h2>Area genitori</h2><button class="btn" id="close">Chiudi</button></div>
 
- <h3>Importa canzoni</h3>
+ <h3>Google Drive</h3>
+ <p class="note">Incolla il link dell'app web Google Apps Script (vedi istruzioni nel file <code>drive-script.gs</code> del progetto). La cartella Jukebox su Drive diventa la fonte: ogni sottocartella è una raccolta. La sincronizzazione scarica solo le novità e toglie dal telefono le canzoni rimosse da Drive; le canzoni importate a mano non vengono toccate. Dopo il download tutto funziona anche offline.</p>
+ <label class="note" style="display:block">Link app web <input type="text" id="drvUrl" placeholder="https://script.google.com/macros/s/.../exec"></label>
+ <label class="note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="drvAuto" style="width:22px;height:22px"> Sincronizza ogni volta che si apre l'app (se c'è internet)</label>
+ <div class="row"><button class="btn" id="drvSync">Salva e sincronizza ora</button></div>
+ <p class="note" id="drvLast"></p>
+
+ <h3>Importa canzoni a mano</h3>
  <p class="note"><b>Con lo zip</b> (es. la cartella Jukebox scaricata da Google Drive) ogni sottocartella diventa una <b>raccolta</b>: <code>Rock/</code>, <code>Maestro Luca/</code>… Dentro: gli MP3, e se vuoi un'immagine con lo stesso nome della canzone (<code>Fattoria.jpg</code>), un <code>.txt</code> con le parole chiave per la voce, e un'immagine <code>copertina.jpg</code> per la copertina della raccolta. Un numero davanti (<code>01 </code>) decide l'ordine e non viene mostrato.<br><b>Dal telefono</b> (Drive non permette di scegliere una cartella intera): crea la raccolta più sotto in "Raccolte" e premi <b>+ Aggiungi canzoni</b>, poi in Drive apri la cartella corrispondente e seleziona tutti i file (tieni premuto sul primo, poi "Seleziona tutto"). Le canzoni già presenti non vengono duplicate.</p>
  <label class="note" style="display:block">Raccolta per i file sciolti
   <select id="impCol"></select></label>
@@ -168,12 +175,12 @@ function colImg(c){const m=cols[c];if(m&&m.img)return blobUrl('c:'+c,m.img);cons
 const PLAYALL='<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 const thumb=s=>s.img?`<img src="${blobUrl(s.id,s.img)}" alt="">`:`<b>${esc(s.title.charAt(0).toUpperCase())}</b>`;
 function render(){
- const names=colNames();const flat=names.length<=1;
+ const names=colNames().filter(c=>inCol(c).length);const flat=names.length<=1;
  if(flat&&view!=='*')view=null;
  let html='';
  if(!flat&&view===null){
   html=`<button class="t" style="--c:#ff5a5f" data-all="*"><div class="im"><b>${PLAYALL}</b></div><span>Ascolta tutto</span></button>`+
-   names.map(c=>{const m=cols[c],im=colImg(c),n=inCol(c).length;return `<button class="t col" style="--c:${m?m.color:'#868e96'}" data-col="${esc(c)}"><div class="im">${im?`<img src="${im}" alt="">`:`<b>${esc(label(c).charAt(0).toUpperCase())}</b>`}<i>${n}</i></div><span>${esc(label(c))}</span></button>`}).join('');
+   names.filter(c=>inCol(c).length).map(c=>{const m=cols[c],im=colImg(c),n=inCol(c).length;return `<button class="t col" style="--c:${m?m.color:'#868e96'}" data-col="${esc(c)}"><div class="im">${im?`<img src="${im}" alt="">`:`<b>${esc(label(c).charAt(0).toUpperCase())}</b>`}<i>${n}</i></div><span>${esc(label(c))}</span></button>`}).join('');
  }else{
   const list=flat?songs:inCol(view);
   if(!flat&&list.length>1)html=`<button class="t" style="--c:#ff5a5f" data-all="${esc(view)}"><div class="im"><b>${PLAYALL}</b></div><span>Ascolta tutte</span></button>`;
@@ -351,19 +358,78 @@ async function importFiles(files,looseCol){
  msg([added&&added+' aggiunte',updated&&updated+' aggiornate',skipped&&skipped+' già presenti',nc&&nc+' copertine',orphan&&orphan+' file senza MP3'].filter(Boolean).join(' · ')||'Nessun file valido',6000);
 }
 
+/* ---- sincronizzazione Google Drive (via Apps Script) ---- */
+let syncing=false;
+const sig=f=>f?f.id+':'+f.updated:'';
+async function drvFetch(url){const r=await fetch(url,{redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(j.error)throw new Error(j.error);return j}
+async function drvFile(base,f){
+ const j=await drvFetch(base+(base.includes('?')?'&':'?')+'file='+encodeURIComponent(f.id));
+ const bin=atob(j.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+ return new Blob([u],{type:j.mime||f.mime||MIME[ext(f.name)]||''});
+}
+async function syncDrive(silent){
+ const url=LSg('drive','');if(!url||syncing)return;
+ syncing=true;const say=t=>{if(!silent)msg(t,0)};
+ let added=0,updated=0,removed=0,errors=0;
+ try{
+  say('Leggo la cartella su Drive…');
+  const {files}=await drvFetch(url);
+  const by={},covers={};
+  for(const f of files){
+   const t=norm(clean(f.name));if(!t)continue;
+   const isA=AUD.test(f.name)||(f.mime||'').startsWith('audio'),isI=!isA&&(IMG.test(f.name)||(f.mime||'').startsWith('image'));
+   if(isI&&f.col&&(COVER.includes(t)||t===norm(f.col))){covers[f.col]=f;continue}
+   const k=norm(f.col)+'|'+t;const g=by[k]=by[k]||{col:f.col};
+   if(isA)g.a=f;else if(isI)g.i=f;else if(ext(f.name)==='txt')g.t=f;
+  }
+  const keys=Object.keys(by).filter(k=>by[k].a).sort((a,b)=>(by[a].col+'/'+by[a].a.name).localeCompare(by[b].col+'/'+by[b].a.name,'it',{numeric:true}));
+  const drvCols=[...new Set(keys.map(k=>by[k].col))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'it',{numeric:true}));
+  for(const c of drvCols){await ensureCol(c);if(!cols[c].drive){cols[c].drive=true;await putIn('cols',cols[c])}}
+  for(const [c,f] of Object.entries(covers)){await ensureCol(c);if(cols[c].cover!==sig(f)){try{cols[c].img=await shrink(await drvFile(url,f));cols[c].cover=sig(f);dropUrl('c:'+c);await putIn('cols',cols[c])}catch(e){errors++}}}
+  const seen=new Set();let n=0;
+  for(const k of keys){const g=by[k];n++;say(`Sincronizzo ${n}/${keys.length}: ${clean(g.a.name)}`);
+   const t=k.split('|')[1];
+   let s=songs.find(x=>x.src&&x.src.a.split(':')[0]===g.a.id)||songs.find(x=>norm(x.col||'')===norm(g.col)&&norm(x.title)===t);
+   try{
+    if(s&&!s.src){seen.add(s.id);continue} // canzone importata a mano con lo stesso nome: non la tocco
+    let ch=false;
+    if(!s){s={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:clean(g.a.name),col:g.col||'',keys:'',color:COLORS[n%COLORS.length],ord:n,audio:null,img:null,src:{a:'',i:'',t:''}};s.audio=await drvFile(url,g.a);s.src.a=sig(g.a);songs.push(s);added++;ch=true}
+    else if(s.src.a!==sig(g.a)){s.audio=await drvFile(url,g.a);s.src.a=sig(g.a);ch=true;updated++}
+    if(s.col!==(g.col||'')){s.col=g.col||'';ch=true}
+    if(s.src.i!==sig(g.i)){s.img=g.i?await shrink(await drvFile(url,g.i)):null;s.src.i=sig(g.i);dropUrl(s.id);ch=true}
+    if(s.src.t!==sig(g.t)){s.keys=g.t?(await (await drvFile(url,g.t)).text()).trim():'';s.src.t=sig(g.t);ch=true}
+    if(s.ord!==n){s.ord=n;ch=true}
+    if(ch)await put(s);
+    seen.add(s.id);
+   }catch(e){errors++;if(s&&s.audio)seen.add(s.id)}
+  }
+  for(const s of [...songs])if(s.src&&!seen.has(s.id)){if(cur&&cur.id===s.id)stop();await del(s.id);dropUrl(s.id);songs.splice(songs.indexOf(s),1);removed++}
+  for(const s of songs)if(!s.src&&s.ord<=keys.length){s.ord+=keys.length+1;await put(s)}
+  for(const c of Object.keys(cols))if((cols[c].cover||cols[c].drive)&&!drvCols.includes(c)&&!inCol(c).length){delete cols[c];await delIn('cols',c);dropUrl('c:'+c)}
+  songs.sort((a,b)=>a.ord-b.ord);persist();
+  if(view&&view!=='*'&&!colNames().includes(view))view=null;
+  const when=new Date().toLocaleString('it-IT',{dateStyle:'short',timeStyle:'short'});LSs('driveLast',when);
+  const txt=[added&&added+' nuove',updated&&updated+' aggiornate',removed&&removed+' rimosse',errors&&errors+' errori'].filter(Boolean).join(' · ')||'Tutto già aggiornato';
+  if(!silent)msg(txt,6000);
+ }catch(e){if(!silent)msg('Sincronizzazione non riuscita: '+e.message,8000)}
+ finally{syncing=false;render();if($('#adm').classList.contains('open'))renderAdm()}
+}
+
 /* ---- area genitori ---- */
 let ht=null;const lock=$('#lock');
 const hs=e=>{e.preventDefault();lock.classList.add('hold');ht=setTimeout(openAdm,3000)};
 const he=()=>{lock.classList.remove('hold');clearTimeout(ht)};
 lock.addEventListener('pointerdown',hs);['pointerup','pointerleave','pointercancel'].forEach(ev=>lock.addEventListener(ev,he));
 lock.oncontextmenu=e=>e.preventDefault();
-function openAdm(){he();$('#adm').classList.add('open');$('#vol').value=Math.round(maxVol*100);$('#volv').textContent=Math.round(maxVol*100)+'%';showMode();renderAdm()}
+function openAdm(){he();$('#drvUrl').value=LSg('drive','');$('#drvAuto').checked=!!LSg('driveAuto','');$('#adm').classList.add('open');$('#vol').value=Math.round(maxVol*100);$('#volv').textContent=Math.round(maxVol*100)+'%';showMode();renderAdm()}
 $('#close').onclick=()=>{$('#adm').classList.remove('open');render()};
 function msg(t,ms=3000){const m=$('#msg');m.textContent=t;m.style.display='block';clearTimeout(msg.t);if(ms)msg.t=setTimeout(()=>m.style.display='none',ms)}
 $('#vol').oninput=e=>{maxVol=e.target.value/100;audio.volume=maxVol;$('#volv').textContent=e.target.value+'%';LSs('vol',maxVol)};
 function showMode(){document.querySelectorAll('#modes .btn').forEach(b=>b.className='btn'+(b.dataset.m===mode?'':' alt'))}
 $('#modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;bag=[];LSs('mode',m);showMode()};
 let impTarget=null;
+$('#drvSync').onclick=async()=>{const u=$('#drvUrl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){msg('Il link deve iniziare con https://script.google.com/');return}LSs('drive',u);LSs('driveAuto',$('#drvAuto').checked?'1':'');$('#drvSync').disabled=true;await syncDrive(false);$('#drvSync').disabled=false};
+$('#drvAuto').onchange=e=>LSs('driveAuto',e.target.checked?'1':'');
 $('#imp').onclick=()=>{impTarget=null;$('#fa').click()};
 $('#fa').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;$('#imp').disabled=true;const tgt=impTarget??$('#impCol').value;impTarget=null;try{await importFiles(files,tgt)}catch(err){msg('Importazione non riuscita: '+err.message,6000)}$('#imp').disabled=false};
 let imgFor=null;
@@ -376,6 +442,7 @@ $('#wipe').onclick=async e=>{const b=e.target;if(!b.dataset.c){b.dataset.c=1;b.t
  stop();for(const s of songs){await del(s.id);dropUrl(s.id)}for(const c of Object.keys(cols)){await delIn('cols',c);dropUrl('c:'+c)}songs=[];cols={};view=null;renderAdm();render();msg('Tutto eliminato')};
 const colOpts=sel=>colNames().filter(c=>c).map(c=>`<option value="${esc(c)}"${c===sel?' selected':''}>${esc(c)}</option>`).join('')+`<option value=""${sel===''?' selected':''}>${OTHER}</option>`;
 function renderAdm(){
+ $('#drvLast').textContent=LSg('driveLast','')?'Ultima sincronizzazione: '+LSg('driveLast',''):'';
  const keep=$('#impCol').value;$('#impCol').innerHTML=colOpts(colNames().includes(keep)?keep:'');
  const names=colNames().filter(c=>c);
  $('#cols').innerHTML=names.map((c,i)=>{const m=cols[c]||{color:'#868e96'},im=colImg(c);return `<div class="it" data-c="${esc(c)}">
@@ -435,7 +502,8 @@ $('#adm').addEventListener('click',async e=>{
 
 /* ---- avvio ---- */
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-(async()=>{try{db=await openDB();songs=(await getAll('songs')).sort((a,b)=>a.ord-b.ord);for(const c of await getAll('cols'))cols[c.name]=c;songs.forEach(s=>{if(s.col==null)s.col=''})}catch(e){songs=[];$('#empty').textContent='Memoria del browser non disponibile.'}render()})();
+(async()=>{try{db=await openDB();songs=(await getAll('songs')).sort((a,b)=>a.ord-b.ord);for(const c of await getAll('cols'))cols[c.name]=c;songs.forEach(s=>{if(s.col==null)s.col=''})}catch(e){songs=[];$('#empty').textContent='Memoria del browser non disponibile.'}render();
+ if(db&&LSg('driveAuto','')&&navigator.onLine)syncDrive(true)})();
 }
 </script>
 </body>
