@@ -408,6 +408,7 @@ async function drvFetch(url){
 async function drvRetry(url){for(let i=0;;i++){try{return await drvFetch(url)}catch(e){if(i>=RETRY.length||syncAbort)throw e;await wait(RETRY[i])}}}
 async function drvFile(base,f){
  const j=await drvRetry(base+(base.includes('?')?'&':'?')+'file='+encodeURIComponent(f.id));
+ if(typeof j.data!=='string'){if(/googleusercontent/.test(base))throw new Error('il link salvato è quello temporaneo di Google (script.googleusercontent.com): incolla l\'URL app web che finisce con /exec');throw new Error('lo script non ha restituito il file: aggiorna lo script all\'ultima versione e fai un nuovo deployment')}
  const bin=atob(j.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
  return new Blob([u],{type:j.mime||f.mime||MIME[ext(f.name)]||''});
 }
@@ -509,7 +510,7 @@ $('#vol').oninput=e=>{maxVol=e.target.value/100;audio.volume=maxVol;$('#volv').t
 function showMode(){document.querySelectorAll('#modes .btn').forEach(b=>b.className='btn'+(b.dataset.m===mode?'':' alt'))}
 $('#modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;bag=[];LSs('mode',m);showMode()};
 let impTarget=null;
-$('#drvSync').onclick=async()=>{const u=$('#drvUrl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){msg('Il link deve iniziare con https://script.google.com/');return}LSs('drive',u);LSs('driveAuto',$('#drvAuto').checked?'1':'');
+$('#drvSync').onclick=async()=>{const u=$('#drvUrl').value.trim();if(!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec\/?(\?.*)?$/.test(u)){msg(/googleusercontent/.test(u)?'Questo è il link temporaneo che Google mostra dopo l\'apertura: serve quello originale. In script.google.com → Esegui il deployment → Gestisci deployment copia l\'"URL app web" (https://script.google.com/macros/s/…/exec)':'Il link deve essere quello dell\'app web: https://script.google.com/macros/s/…/exec',12000);return}LSs('drive',u);LSs('driveAuto',$('#drvAuto').checked?'1':'');
  if(syncing){syncLoud=true;if(syncAbort||u!==syncUrl){syncAbort=true;syncAgain=true;msg('Fermo la sincronizzazione in corso e riparto…',0)}else msg('Già in corso. '+syncTxt,0);return}
  await syncDrive(false)};
 $('#msg').onclick=()=>{$('#msg').style.display='none'};
