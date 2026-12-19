@@ -111,6 +111,8 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
  <label class="note" style="display:block">Link app web <input type="text" id="drvUrl" placeholder="https://script.google.com/macros/s/.../exec"></label>
  <label class="note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="drvAuto" style="width:22px;height:22px"> Sincronizza ogni volta che si apre l'app (se c'è internet)</label>
  <div class="row"><button class="btn" id="drvSync">Salva e sincronizza ora</button></div>
+ <p class="note" id="drvStat" style="font-weight:700;color:#14183a" hidden></p>
+ <div class="note" id="drvErr" style="color:#b3261e" hidden></div>
  <p class="note" id="drvLast"></p>
 
  <h3>Importa canzoni a mano</h3>
@@ -156,6 +158,7 @@ const AUD=/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i, IMG=/\.(jpe?g|png|webp|gif|
 const MIME={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',oga:'audio/ogg',opus:'audio/ogg',wav:'audio/wav',flac:'audio/flac',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',bmp:'image/bmp',txt:'text/plain'};
 const COVER=['copertina','cover','folder','raccolta'];
 const OTHER='Altre canzoni';
+const EMPTY=$('#empty').innerHTML;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const norm=t=>String(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();
 const LSg=(k,d)=>{try{const v=localStorage.getItem('jbx_'+k);return v==null?d:v}catch(e){return d}};
@@ -180,10 +183,11 @@ const PAL=['#ff8a3d','#f2b705','#43a047','#00a99d','#1e88e5','#7e57c2','#ec407a'
 const isvg=n=>ICONS[n]?`<svg viewBox="0 -960 1024 1024" aria-hidden="true"><path transform="scale(1,-1)" d="${ICONS[n]}"/></svg>`:'';
 const hash=t=>{let h=2166136261;for(const c of norm(t))h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0};
 function pickIcon(title,used){if(!INAMES.length)return '';let i=hash(title)%INAMES.length;for(let k=0;k<INAMES.length;k++){const n=INAMES[(i+k)%INAMES.length];if(!used.has(n))return n}return INAMES[i]}
+function setIcon(s,used){if(!INAMES.length)return;s.icon=pickIcon(s.title,used);s.color=PAL[(INAMES.indexOf(s.icon)+hash(s.title))%PAL.length]}
 async function assignIcons(){
  if(!INAMES.length||!db)return;
  const used=new Set(songs.map(s=>s.icon).filter(Boolean));
- for(const s of songs)if(!s.icon||!ICONS[s.icon]){s.icon=pickIcon(s.title,used);used.add(s.icon);s.color=PAL[(INAMES.indexOf(s.icon)+hash(s.title))%PAL.length];try{await put(s)}catch(e){}}
+ for(const s of songs)if(!s.icon||!ICONS[s.icon]){setIcon(s,used);used.add(s.icon);try{await put(s)}catch(e){}}
  const cu=new Set(Object.values(cols).map(c=>c.icon).filter(Boolean));
  for(const c of Object.values(cols))if(!c.icon||!ICONS[c.icon]){c.icon=pickIcon('raccolta '+c.name,cu);cu.add(c.icon);try{await putIn('cols',c)}catch(e){}}
 }
@@ -388,21 +392,51 @@ async function importFiles(files,looseCol){
 }
 
 /* ---- sincronizzazione Google Drive (via Apps Script) ---- */
-let syncing=false;
+let syncing=false,syncLoud=false,syncAbort=false,syncAgain=false,syncTxt='',syncUrl='';
+const RETRY=[2000,6000],MAXFAIL=4; // attese fra i tentativi; canzoni fallite di fila prima di fermarsi
 const sig=f=>f?f.id+':'+f.updated:'';
-async function drvFetch(url){const r=await fetch(url,{redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);const t=await r.text();if(t.trim().startsWith('<'))throw new Error('Google ha risposto con una pagina web invece dei dati: nel deployment dello script imposta "Chi ha accesso: Chiunque" (non "Chiunque con account Google"), autorizza lo script e usa il link che finisce con /exec');const j=JSON.parse(t);if(j.error)throw new Error(j.error);return j}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function drvFetch(url){
+ const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),300000);let t;
+ try{const r=await fetch(url,{redirect:'follow',signal:ac.signal});if(!r.ok)throw new Error('Google ha risposto con errore HTTP '+r.status);t=await r.text()}
+ catch(e){if(e.name==='AbortError')throw new Error('tempo scaduto, connessione troppo lenta');if(e instanceof TypeError)throw new Error('connessione a Google non riuscita');throw e}
+ finally{clearTimeout(tm)}
+ if(t.trim().startsWith('<'))throw new Error('Google ha risposto con una pagina web invece dei dati: controlla che il link sia quello che finisce con /exec e che nel deployment "Chi ha accesso" sia "Chiunque". Se il link è giusto, può essere un limite temporaneo di Google: riprova più tardi');
+ let j;try{j=JSON.parse(t)}catch(e){throw new Error('risposta di Google incompleta')}
+ if(j.error)throw new Error('lo script risponde: '+j.error);return j;
+}
+async function drvRetry(url){for(let i=0;;i++){try{return await drvFetch(url)}catch(e){if(i>=RETRY.length||syncAbort)throw e;await wait(RETRY[i])}}}
 async function drvFile(base,f){
- const j=await drvFetch(base+(base.includes('?')?'&':'?')+'file='+encodeURIComponent(f.id));
+ const j=await drvRetry(base+(base.includes('?')?'&':'?')+'file='+encodeURIComponent(f.id));
  const bin=atob(j.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
  return new Blob([u],{type:j.mime||f.mime||MIME[ext(f.name)]||''});
 }
+/* salvataggio sul telefono: gli errori qui fermano tutto, perché riguardano la memoria */
+async function store(s){
+ try{await put(s)}catch(e){
+  let free='';try{const q=await navigator.storage.estimate();free=` (spazio concesso dal browser ancora libero: ${Math.max(0,Math.round((q.quota-q.usage)/1048576))} MB)`}catch(_){}
+  const x=new Error('il telefono non riesce a salvare la canzone'+free+'. Libera memoria e non usare la finestra in incognito. Dettaglio: '+(e&&(e.name+' '+e.message)||'sconosciuto'));x.fatal=true;throw x}
+}
+function showSync(){
+ const st=$('#drvStat'),er=$('#drvErr');let errs=[];try{errs=JSON.parse(LSg('driveErr','[]'))}catch(e){}
+ st.textContent=syncing?syncTxt:LSg('driveRes','');st.hidden=!st.textContent;
+ er.innerHTML=errs.map(x=>'• '+esc(x)).join('<br>');er.hidden=!errs.length;
+ $('#empty').textContent=syncing?syncTxt:'';
+ if(!syncing)$('#empty').innerHTML=EMPTY;
+}
+/* ridisegna senza disturbare chi sta scrivendo nell'area genitori */
+function refresh(){const a=document.activeElement;render();if($('#adm').classList.contains('open')&&!(a&&$('#adm').contains(a)&&/^(INPUT|SELECT)$/.test(a.tagName)))renderAdm()}
 async function syncDrive(silent){
  const url=LSg('drive','');if(!url||syncing)return;
- syncing=true;const say=t=>{if(!silent)msg(t,0)};
- let added=0,updated=0,removed=0,errors=0;
+ syncing=true;syncLoud=!silent;syncAbort=false;syncUrl=url;
+ const say=t=>{syncTxt=t;showSync();if(syncLoud)msg(t,0)};
+ let added=0,updated=0,removed=0,errors=[],res='',wl=null;
+ const fail=(what,e)=>{errors.push(what+': '+e.message);LSs('driveErr',JSON.stringify(errors.slice(0,20)));showSync()};
+ LSs('driveErr','[]');
+ try{wl=await navigator.wakeLock.request('screen')}catch(e){}
  try{
-  say('Leggo la cartella su Drive…');
-  const {files}=await drvFetch(url);for(const f of files)f.col=canonCol(f.col);
+  say('Leggo la cartella su Drive…');persist();
+  const {files}=await drvRetry(url);for(const f of files)f.col=canonCol(f.col);
   const by={},covers={};
   for(const f of files){
    const t=norm(clean(f.name));if(!t)continue;
@@ -413,35 +447,53 @@ async function syncDrive(silent){
   }
   const keys=Object.keys(by).filter(k=>by[k].a).sort((a,b)=>(by[a].col+'/'+by[a].a.name).localeCompare(by[b].col+'/'+by[b].a.name,'it',{numeric:true}));
   const drvCols=[...new Set(keys.map(k=>by[k].col))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'it',{numeric:true}));
-  for(const c of drvCols){await ensureCol(c);if(!cols[c].drive){cols[c].drive=true;await putIn('cols',cols[c])}}
-  for(const [c,f] of Object.entries(covers)){await ensureCol(c);if(cols[c].cover!==sig(f)){try{cols[c].img=await shrink(await drvFile(url,f));cols[c].cover=sig(f);dropUrl('c:'+c);await putIn('cols',cols[c])}catch(e){errors++}}}
-  const seen=new Set();let n=0;
-  for(const k of keys){const g=by[k];n++;say(`Sincronizzo ${n}/${keys.length}: ${clean(g.a.name)}`);
+  if(!syncAbort)for(const c of drvCols){await ensureCol(c);if(!cols[c].drive){cols[c].drive=true;await putIn('cols',cols[c])}}
+  if(!syncAbort)for(const [c,f] of Object.entries(covers)){await ensureCol(c);if(cols[c].cover!==sig(f)){try{const im=await shrink(await drvFile(url,f));if(syncAbort)break;cols[c].img=im;cols[c].cover=sig(f);dropUrl('c:'+c);await putIn('cols',cols[c])}catch(e){fail('Copertina '+c,e)}}}
+  const seen=new Set();let n=0,row=0,stopped='';
+  for(const k of keys){const g=by[k],name=clean(g.a.name);n++;if(syncAbort)break;
+   say(`Sincronizzo ${n}/${keys.length}: ${name}`+(errors.length?` (${errors.length} errori)`:''));
    const t=k.split('|')[1];
    let s=songs.find(x=>x.src&&x.src.a.split(':')[0]===g.a.id)||songs.find(x=>norm(x.col||'')===norm(g.col)&&norm(x.title)===t);
    try{
     if(s&&!s.src){seen.add(s.id);continue} // canzone importata a mano con lo stesso nome: non la tocco
-    let ch=false;
-    if(!s){s={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:clean(g.a.name),col:g.col||'',keys:'',color:COLORS[n%COLORS.length],ord:n,audio:null,img:null,src:{a:'',i:'',t:''}};s.audio=await drvFile(url,g.a);s.src.a=sig(g.a);songs.push(s);added++;ch=true}
-    else if(s.src.a!==sig(g.a)){s.audio=await drvFile(url,g.a);s.src.a=sig(g.a);ch=true;updated++}
+    let ch=false;const isNew=!s;
+    if(isNew)s={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:name,col:g.col||'',keys:'',color:COLORS[n%COLORS.length],ord:n,audio:null,img:null,src:{a:'',i:'',t:''}};
+    if(s.src.a!==sig(g.a)){const au=await drvFile(url,g.a);if(syncAbort)break;s.audio=au;s.src.a=sig(g.a);ch=true}
+    const newAudio=ch;
     if(s.col!==(g.col||'')){s.col=g.col||'';ch=true}
-    if(s.src.i!==sig(g.i)){s.img=g.i?await shrink(await drvFile(url,g.i)):null;s.src.i=sig(g.i);dropUrl(s.id);ch=true}
-    if(s.src.t!==sig(g.t)){s.keys=g.t?(await (await drvFile(url,g.t)).text()).trim():'';s.src.t=sig(g.t);ch=true}
     if(s.ord!==n){s.ord=n;ch=true}
-    if(ch)await put(s);
-    seen.add(s.id);
-   }catch(e){errors++;if(s&&s.audio)seen.add(s.id)}
+    // immagine e parole chiave sono un di più: se falliscono la canzone si salva lo stesso
+    if(s.src.i!==sig(g.i)){try{s.img=g.i?await shrink(await drvFile(url,g.i)):null;s.src.i=sig(g.i);dropUrl(s.id);ch=true}catch(e){fail('Immagine di '+name,e)}}
+    if(s.src.t!==sig(g.t)){try{s.keys=g.t?(await (await drvFile(url,g.t)).text()).trim():'';s.src.t=sig(g.t);ch=true}catch(e){fail('Parole chiave di '+name,e)}}
+    if(syncAbort)break;
+    if(isNew)setIcon(s,new Set(songs.map(x=>x.icon).filter(Boolean)));
+    if(ch)await store(s);
+    if(isNew){if(syncAbort){await del(s.id);break}songs.push(s);added++}else if(newAudio)updated++;
+    seen.add(s.id);row=0;
+    if(ch){songs.sort((a,b)=>a.ord-b.ord);refresh()}
+   }catch(e){fail(name,e);if(s&&songs.includes(s))seen.add(s.id);row++;
+    if(e.fatal){stopped='memoria';break}
+    if(row>=MAXFAIL){stopped='troppi errori di fila';break}}
   }
-  for(const s of [...songs])if(s.src&&!seen.has(s.id)){if(cur&&cur.id===s.id)stop();await del(s.id);dropUrl(s.id);songs.splice(songs.indexOf(s),1);removed++}
-  for(const s of songs)if(!s.src&&s.ord<=keys.length){s.ord+=keys.length+1;await put(s)}
-  for(const c of Object.keys(cols))if((cols[c].cover||cols[c].drive)&&!drvCols.includes(c)&&!inCol(c).length){delete cols[c];await delIn('cols',c);dropUrl('c:'+c)}
-  songs.sort((a,b)=>a.ord-b.ord);await assignIcons();persist();
-  if(view&&view!=='*'&&!colNames().includes(view))view=null;
-  const when=new Date().toLocaleString('it-IT',{dateStyle:'short',timeStyle:'short'});LSs('driveLast',when);
-  const txt=[added&&added+' nuove',updated&&updated+' aggiornate',removed&&removed+' rimosse',errors&&errors+' errori'].filter(Boolean).join(' · ')||'Tutto già aggiornato';
-  if(!silent)msg(txt,6000);
- }catch(e){if(!silent)msg('Sincronizzazione non riuscita: '+e.message,8000)}
- finally{syncing=false;render();if($('#adm').classList.contains('open'))renderAdm()}
+  if(!syncAbort){
+   if(!stopped){ // solo se l'elenco è stato percorso tutto si può togliere ciò che non c'è più su Drive
+    for(const s of [...songs])if(s.src&&!seen.has(s.id)){if(cur&&cur.id===s.id)stop();await del(s.id);dropUrl(s.id);songs.splice(songs.indexOf(s),1);removed++}
+    for(const s of songs)if(!s.src&&s.ord<=keys.length){s.ord+=keys.length+1;await put(s)}
+    for(const c of Object.keys(cols))if((cols[c].cover||cols[c].drive)&&!drvCols.includes(c)&&!inCol(c).length){delete cols[c];await delIn('cols',c);dropUrl('c:'+c)}
+   }
+   songs.sort((a,b)=>a.ord-b.ord);await assignIcons();
+   if(view&&view!=='*'&&!colNames().includes(view))view=null;
+   const txt=[added&&added+' nuove',updated&&updated+' aggiornate',removed&&removed+' rimosse',errors.length&&errors.length+(errors.length===1?' errore':' errori')].filter(Boolean).join(' · ')||'Tutto già aggiornato';
+   res=stopped?`Sincronizzazione interrotta (${stopped}): ${txt}. Le canzoni già scaricate restano: premi di nuovo per riprendere.`:'Sincronizzazione finita: '+txt+(errors.length?'. Premi di nuovo per riprovare quelle mancanti.':'');
+   if(!stopped)LSs('driveLast',new Date().toLocaleString('it-IT',{dateStyle:'short',timeStyle:'short'}));
+  }else res='Sincronizzazione annullata.';
+ }catch(e){res='Sincronizzazione non riuscita: '+e.message;errors.push(e.message)}
+ finally{
+  syncing=false;try{wl&&wl.release()}catch(e){}
+  LSs('driveRes',res);showSync();if(syncLoud)msg(res+(errors.length?' (tocca per chiudere)':''),errors.length?0:6000);
+  refresh();
+  if(syncAgain){syncAgain=false;syncDrive(!syncLoud)}
+ }
 }
 
 /* ---- area genitori ---- */
@@ -457,7 +509,10 @@ $('#vol').oninput=e=>{maxVol=e.target.value/100;audio.volume=maxVol;$('#volv').t
 function showMode(){document.querySelectorAll('#modes .btn').forEach(b=>b.className='btn'+(b.dataset.m===mode?'':' alt'))}
 $('#modes').onclick=e=>{const m=e.target.dataset.m;if(!m)return;mode=m;bag=[];LSs('mode',m);showMode()};
 let impTarget=null;
-$('#drvSync').onclick=async()=>{const u=$('#drvUrl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){msg('Il link deve iniziare con https://script.google.com/');return}LSs('drive',u);LSs('driveAuto',$('#drvAuto').checked?'1':'');$('#drvSync').disabled=true;await syncDrive(false);$('#drvSync').disabled=false};
+$('#drvSync').onclick=async()=>{const u=$('#drvUrl').value.trim();if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(u)){msg('Il link deve iniziare con https://script.google.com/');return}LSs('drive',u);LSs('driveAuto',$('#drvAuto').checked?'1':'');
+ if(syncing){syncLoud=true;if(syncAbort||u!==syncUrl){syncAbort=true;syncAgain=true;msg('Fermo la sincronizzazione in corso e riparto…',0)}else msg('Già in corso. '+syncTxt,0);return}
+ await syncDrive(false)};
+$('#msg').onclick=()=>{$('#msg').style.display='none'};
 $('#drvAuto').onchange=e=>LSs('driveAuto',e.target.checked?'1':'');
 $('#imp').onclick=()=>{impTarget=null;$('#fa').click()};
 $('#fa').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;$('#imp').disabled=true;const tgt=impTarget??$('#impCol').value;impTarget=null;try{await importFiles(files,tgt)}catch(err){msg('Importazione non riuscita: '+err.message,6000)}$('#imp').disabled=false};
@@ -468,9 +523,10 @@ $('#fi').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f||!
  imgFor=null;renderAdm()};
 $('#addCol').onclick=async()=>{const n=$('#newCol').value.trim();if(!n)return;if(colNames().some(c=>norm(c)===norm(n))){msg('Esiste già');return}await ensureCol(n);await assignIcons();$('#newCol').value='';renderAdm();msg('Raccolta "'+n+'" creata: ora scegli le sue canzoni');impTarget=n;$('#fa').click()};
 $('#wipe').onclick=async e=>{const b=e.target;if(!b.dataset.c){b.dataset.c=1;b.textContent='Tocca ancora per confermare';setTimeout(()=>{delete b.dataset.c;b.textContent='Elimina tutte le canzoni'},3000);return}
- stop();for(const s of songs){await del(s.id);dropUrl(s.id)}for(const c of Object.keys(cols)){await delIn('cols',c);dropUrl('c:'+c)}songs=[];cols={};view=null;renderAdm();render();msg('Tutto eliminato')};
+ stop();if(syncing){syncAbort=true;syncAgain=false}for(const s of songs){await del(s.id);dropUrl(s.id)}for(const c of Object.keys(cols)){await delIn('cols',c);dropUrl('c:'+c)}songs=[];cols={};view=null;renderAdm();render();msg('Tutto eliminato')};
 const colOpts=sel=>colNames().filter(c=>c).map(c=>`<option value="${esc(c)}"${c===sel?' selected':''}>${esc(c)}</option>`).join('')+`<option value=""${sel===''?' selected':''}>${OTHER}</option>`;
 function renderAdm(){
+ showSync();
  $('#drvLast').textContent=LSg('driveLast','')?'Ultima sincronizzazione: '+LSg('driveLast',''):'';
  const keep=$('#impCol').value;$('#impCol').innerHTML=colOpts(colNames().includes(keep)?keep:'');
  const names=colNames().filter(c=>c);
