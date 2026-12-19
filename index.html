@@ -389,7 +389,7 @@ async function importFiles(files,looseCol){
 /* ---- sincronizzazione Google Drive (via Apps Script) ---- */
 let syncing=false;
 const sig=f=>f?f.id+':'+f.updated:'';
-async function drvFetch(url){const r=await fetch(url,{redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(j.error)throw new Error(j.error);return j}
+async function drvFetch(url){const r=await fetch(url,{redirect:'follow'});if(!r.ok)throw new Error('HTTP '+r.status);const t=await r.text();if(t.trim().startsWith('<'))throw new Error('Google ha risposto con una pagina web invece dei dati: nel deployment dello script imposta "Chi ha accesso: Chiunque" (non "Chiunque con account Google"), autorizza lo script e usa il link che finisce con /exec');const j=JSON.parse(t);if(j.error)throw new Error(j.error);return j}
 async function drvFile(base,f){
  const j=await drvFetch(base+(base.includes('?')?'&':'?')+'file='+encodeURIComponent(f.id));
  const bin=atob(j.data),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
