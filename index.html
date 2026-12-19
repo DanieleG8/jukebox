@@ -195,6 +195,7 @@ function colNames(){
 }
 const label=c=>c||OTHER;
 const inCol=c=>c==='*'?songs:songs.filter(s=>(s.col||'')===c);
+const canonCol=name=>{if(!name)return '';const k=colNames().find(c=>c&&norm(c)===norm(name));return k??name};
 async function ensureCol(name){if(!name||cols[name])return;const n=Object.keys(cols).length;cols[name]={name,img:null,color:COLORS[(n+3)%COLORS.length],ord:n};await putIn('cols',cols[name])}
 function colImg(c){const m=cols[c];if(m&&m.img)return blobUrl('c:'+c,m.img);const s=inCol(c).find(x=>x.img);return s?blobUrl(s.id,s.img):''}
 
@@ -350,7 +351,7 @@ async function expand(files,looseCol){ // -> [{name, col, blob}]
 }
 function shrink(b){return new Promise(res=>{const i=new Image();i.onload=()=>{const c=document.createElement('canvas'),m=600,r=Math.min(1,m/Math.max(i.width,i.height));c.width=Math.round(i.width*r);c.height=Math.round(i.height*r);c.getContext('2d').drawImage(i,0,0,c.width,c.height);c.toBlob(o=>res(o||b),'image/jpeg',.85);URL.revokeObjectURL(i.src)};i.onerror=()=>res(b);i.src=URL.createObjectURL(b)})}
 async function importFiles(files,looseCol){
- const items=await expand(files,looseCol);
+ const items=await expand(files,looseCol);for(const it of items)it.col=canonCol(it.col);
  const by={},covers={};
  for(const it of items){
   const t=norm(clean(it.name));if(!t)continue;
@@ -401,7 +402,7 @@ async function syncDrive(silent){
  let added=0,updated=0,removed=0,errors=0;
  try{
   say('Leggo la cartella su Drive…');
-  const {files}=await drvFetch(url);
+  const {files}=await drvFetch(url);for(const f of files)f.col=canonCol(f.col);
   const by={},covers={};
   for(const f of files){
    const t=norm(clean(f.name));if(!t)continue;
